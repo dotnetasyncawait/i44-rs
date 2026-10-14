@@ -233,7 +233,7 @@ impl IconBuilder {
 		let Some(win_state) = self.win_state.upgrade() else {
 			// The app is being shut down, so it makes no difference what error is returned.
 			// Nonetheless, add some diagnostic value if we happen to see the error.
-			return Err(OsError::from_hr("IconBuilder::build()", windows_core::HRESULT(0)))
+			return Err(OsError::from_hr("IconBuilder::build()", windows_core::HRESULT(0)));
 		};
 		
 		let icon = TrayIcon::new(self.hwnd, self.icons.into_boxed_slice(), self.handler, self.win_state)?;

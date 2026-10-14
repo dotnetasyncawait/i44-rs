@@ -1,6 +1,6 @@
 use crate::input::{mods::Mods, keys::Key, hotkey::{Hotkey, Hotkey::*}};
 
-pub const NAME: &'_ str = "chrome";
+pub const NAME: &str = "chrome";
 
 pub fn is_youtube(title: impl AsRef<str>) -> bool {
 	title.as_ref().ends_with("- YouTube - Google Chrome")

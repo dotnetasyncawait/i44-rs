@@ -1,6 +1,6 @@
 use crate::input::{mods::Mods, keys::Key, hotkey::{Hotkey, Hotkey::*}};
 
-pub const NAME: &'_ str = "Discord";
+pub const NAME: &str = "Discord";
 
 // hotkeys
 

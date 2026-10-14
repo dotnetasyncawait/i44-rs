@@ -9,7 +9,7 @@ pub enum Hotkey {
 	Remap(Mods, Key),
 	Unicode(&'static str),
 	Action(fn(KeyEvent) -> Result<(), Error>),
-	ActionRepeat(fn() -> Result<(), Error>),
+	ActionRepeat(fn(bool) -> Result<(), Error>),
 }
 
 impl Hotkey {

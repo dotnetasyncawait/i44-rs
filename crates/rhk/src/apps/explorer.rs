@@ -13,7 +13,7 @@ use windows::Win32::{
 	System::{Variant::VARIANT, Com::{CLSCTX_ALL, CoCreateInstance}},
 };
 
-pub const NAME: &'_ str = "explorer";
+pub const NAME: &str = "explorer";
 
 static WORKER: OnceLock<Sender<Job>> = OnceLock::new();
 

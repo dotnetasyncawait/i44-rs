@@ -395,7 +395,7 @@ fn ms_wheel(key: Key, h: &mut Handler) -> bool {
 			h.send_count += 1;
 			h.sender.send(InputMsg::Many(ib.build())).unwrap();
 			true
-		},
+		}
 		Hotkey::Unicode(str) => {
 			let encoded: Vec<u16> = str.encode_utf16().collect();
 			let entry_mods = entry.mods;
@@ -415,7 +415,7 @@ fn ms_wheel(key: Key, h: &mut Handler) -> bool {
 				h.sender.send(InputMsg::Many(inputs)).unwrap();
 			}
 			true
-		},
+		}
 		Hotkey::Action(action) => {
 			let (notf, event) = KeyEvent::new();
 			// Mouse wheel has only `down` state, so the event will always report 'up'.
@@ -432,16 +432,16 @@ fn ms_wheel(key: Key, h: &mut Handler) -> bool {
 				OK
 			});
 			true
-		},
+		}
 		Hotkey::ActionRepeat(action) => {
 			queue_job(move || {
-				if let Err(err) = action() {
+				if let Err(err) = action(false).and_then(|_| action(true)) {
 					display_err(format!("action_r(hotkey({entry})): {err}"));
 				}
 				OK
 			});
 			true
-		},
+		}
 	}
 }
 
@@ -485,7 +485,7 @@ fn kb_key_up(key: Key, mod_bit: Mods, h: &mut Handler) -> bool {
 			CurrHotkey::Unicode(entry, _) => kb_unicode_up(*entry, key, mod_bit, h),
 			CurrHotkey::Action(entry, notf) => kb_action_up(*entry, notf.clone(), key, mod_bit, h),
 			CurrHotkey::ActionRepeat(entry, _) => kb_action_r_up(*entry, key, mod_bit, h),
-		},
+		}
 		None => false
 	}
 }
@@ -774,19 +774,19 @@ fn kb_action_repeat(entry: KeyMods, key: Key, mod_bit: Mods) -> bool {
 	key == entry.key || entry.mods.has_any(mod_bit)
 }
 
-fn kb_action_r(entry: KeyMods, action: fn() -> Result<(), Error>, h: &mut Handler) -> bool {
+fn kb_action_r(entry: KeyMods, action: fn(bool) -> Result<(), Error>, h: &mut Handler) -> bool {
 	let (tx, rx) = mpsc::sync_channel(0);
 	h.curr_h = Some(CurrHotkey::ActionRepeat(entry, tx));
 	
 	queue_job(move || {
+		let mut up = false;
 		loop {
-			if let Err(err) = action() {
+			if let Err(err) = action(up) {
 				display_err(format!("action_r(hotkey({entry})): {err}"));
 				break;
 			}
-			if rx.recv().is_err() {
-				break;
-			}
+			if up { break; }
+			up = rx.recv().is_err();
 		}
 		OK
 	});
@@ -866,11 +866,11 @@ fn handle_hotstr(key: Key, h: &mut Handler) -> bool {
 				}
 				
 				for key in r.0.iter().copied() {
-					match key {
-						InputKey::Unicode(high, low) => ib = ib.add_char(high, low),
-						InputKey::Down(sc) => ib = ib.key_down(Key(sc)),
-						InputKey::Up(sc) => ib = ib.key_up(Key(sc)),
-						InputKey::Tap(sc, times) => ib = ib.key_tap(Key(sc), times),
+					ib = match key {
+						InputKey::Unicode(high, low) => ib.add_char(high, low),
+						InputKey::Down(sc) => ib.key_down(Key(sc)),
+						InputKey::Up(sc) => ib.key_up(Key(sc)),
+						InputKey::Tap(sc, times) => ib.key_tap(Key(sc), times),
 					}
 				}
 				
@@ -890,7 +890,7 @@ fn handle_hotstr(key: Key, h: &mut Handler) -> bool {
 					}
 					OK
 				});
-			},
+			}
 		}
 		
 		true
