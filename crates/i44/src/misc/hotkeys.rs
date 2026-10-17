@@ -354,7 +354,7 @@ fn rs_lbrace() -> HotkeyResult {
 	match mode::get() {
 		ModeState::NSymbol => match win::name()?.as_str() {
 			vscode::NAME => vscode::prev_member(),
-			chrome::NAME => chrome::decrease_playb_speed(),
+			chrome::NAME if chrome::is_youtube(win::title()?) => chrome::decrease_playb_speed(),
 			_ => Suppress
 		}
 		_ => Default
@@ -365,7 +365,7 @@ fn rs_rbrace() -> HotkeyResult {
 	match mode::get() {
 		ModeState::NSymbol => match win::name()?.as_str() {
 			vscode::NAME => vscode::next_member(),
-			chrome::NAME => chrome::increase_playb_speed(),
+			chrome::NAME if chrome::is_youtube(win::title()?) => chrome::increase_playb_speed(),
 			_ => Suppress
 		}
 		_ => Default
@@ -437,7 +437,7 @@ fn lc_2() -> HotkeyResult {
 fn rs_2() -> HotkeyResult {
 	match mode::get() {
 		ModeState::NSymbol => match win::name()?.as_str() {
-			chrome::NAME => chrome::default_playb_speed(),
+			chrome::NAME if chrome::is_youtube(win::title()?) => chrome::default_playb_speed(),
 			_ => Suppress
 		}
 		_ => Default

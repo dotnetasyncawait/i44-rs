@@ -44,6 +44,7 @@ impl AppExt for App {
 			.hotstr(":idk", || clipb(r"¯\_(ツ)_/¯").ok())
 			.hotstr(":mb", || input(make!("MsgBox()" LEFT)).ok())
 			.hotstr(":guid", || clipb_no_restore(misc::make_guid()?).ok())
+			.hotstr(":host", get_host)
 			
 			.hotstr(":gt",  || todo!()) // "hh:mm:ss tt"
 			.hotstr(":gd",  || todo!()) // "dd-MMM-yy"
@@ -64,4 +65,27 @@ fn rs_block() -> HotstrResult {
 		vscode::NAME => input(make!("```rs" ENTER:2 UP)), 
 		_ => input(make!("```rs" LS{ENTER:2} "```" UP))
 	}.ok()
+}
+
+fn get_host() -> HotstrResult {
+	use std::{fs::File, io::{BufRead, BufReader}};
+	
+	let regex = regex::regex!(r"^([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\s+host$");
+	let mut reader = BufReader::new(File::open(r"C:\Windows\System32\drivers\etc\hosts")?);
+	let mut line = String::new();
+	
+	while reader.read_line(&mut line)? != 0 {
+		if let Some(c) = regex.captures(line.trim_end()) {
+			let ip = c
+				.get(1)
+				.unwrap()
+				.as_str()
+				.to_string();
+			
+			return Ok(clipb_no_restore(ip));
+		}
+		line.clear();
+	}
+	
+	Ok(clipb("host not found"))
 }

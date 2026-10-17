@@ -15,6 +15,7 @@ dependencies = [
 name = "i44"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "rhk",
  "windows",
 ]

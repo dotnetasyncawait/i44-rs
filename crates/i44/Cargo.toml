@@ -8,6 +8,7 @@ uia = []
 
 [dependencies]
 rhk = { path = "../rhk" }
+regex = "1.13.1"
 
 [dependencies.windows]
 version = "0.62.0"

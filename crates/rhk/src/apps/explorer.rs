@@ -6,26 +6,38 @@ use crate::misc::win;
 use regex::regex;
 use windows_core::{BSTR, GUID, Interface, w};
 use windows::Win32::{
-	Foundation::HWND,
-	System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, IServiceProvider},
-	UI::Shell::{IShellBrowser, IShellDispatch, IShellFolderViewDual, IShellWindows, IWebBrowserApp, SWC_DESKTOP},
+	Foundation::{HWND, ERROR_NOT_FOUND},
+	System::{Variant::VARIANT},
+	System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, IServiceProvider, CLSCTX_ALL,
+		CoCreateInstance},
+	UI::Shell::{IShellBrowser, IShellDispatch, IShellFolderViewDual, IShellWindows, IWebBrowserApp, SWC_DESKTOP, Folder2},
 	UI::WindowsAndMessaging::{FindWindowExW, GetForegroundWindow},
-	System::{Variant::VARIANT, Com::{CLSCTX_ALL, CoCreateInstance}},
 };
 
 pub const NAME: &str = "explorer";
 
 static WORKER: OnceLock<Sender<Job>> = OnceLock::new();
 
-struct Job {
-	hwnd: Option<HWND>, // TODO: use NonNullHWND
-	tx: Sender<Result<Vec<String>, OsError>>,
+enum Job {
+	SelectedItems {
+		hwnd: Option<HWND>,
+		tx: Sender<Result<Box<[String]>, OsError>>
+	},
+	Tab {
+		hwnd: Option<HWND>,
+		tx: Sender<Result<String, OsError>>
+	},
 }
 
 impl Job {
-	fn new(hwnd: Option<HWND>) -> (Self, Receiver<Result<Vec<String>, OsError>>) {
+	fn new_selected_items(hwnd: Option<HWND>) -> (Self, Receiver<Result<Box<[String]>, OsError>>) {
 		let (tx, rx) = mpsc::channel();
-		(Self { hwnd, tx }, rx)
+		(Self::SelectedItems { hwnd, tx }, rx)
+	}
+	
+	fn new_tab(hwnd: Option<HWND>) -> (Self, Receiver<Result<String, OsError>>) {
+		let (tx, rx) = mpsc::channel();
+		(Self::Tab { hwnd, tx }, rx)
 	}
 }
 
@@ -60,12 +72,35 @@ pub fn open(path: impl AsRef<Path>) -> Result<(), OsError> {
 
 /// Returns paths of selected items in File Explorer.
 /// # Errors
-/// - [SelItemsErrorKind::WindowNotFound]: no foreground window
-/// - [SelItemsErrorKind::NotInExplorer]: foreground window is not File Explorer
-/// - [SelItemsErrorKind::Os]: system error
-pub fn selected_items() -> Result<Vec<String>, Error> {
+/// - [ErrorKind::WindowNotFound]: no foreground window
+/// - [ErrorKind::NotInExplorer]: foreground window is not File Explorer
+/// - [ErrorKind::Os]: system error
+pub fn selected_items() -> Result<Box<[String]>, Error> {
 	let hwnd = unsafe { GetForegroundWindow() };
+	let is_desktop = is_desktop(hwnd)?;
 	
+	let (job, promise) = Job::new_selected_items((!is_desktop).then_some(hwnd));
+	get_worker().send(job).unwrap();
+	
+	Ok(promise.recv().unwrap()?)
+}
+
+/// Returns the path of the focused tab in File Explorer.
+/// # Errors
+/// - [ErrorKind::WindowNotFound]: no foreground window
+/// - [ErrorKind::NotInExplorer]: foreground window is not File Explorer
+/// - [ErrorKind::Os]: system error
+pub fn tab_path() -> Result<String, Error> {
+	let hwnd = unsafe { GetForegroundWindow() };
+	let is_desktop = is_desktop(hwnd)?;
+	
+	let (job, promise) = Job::new_tab((!is_desktop).then_some(hwnd));
+	get_worker().send(job).unwrap();
+	
+	Ok(promise.recv().unwrap()?)
+}
+
+fn is_desktop(hwnd: HWND) -> Result<bool, Error> {
 	let class_name = win::class_of(hwnd).map_err(|err| match err.kind() {
 		win::ErrorKind::InvalidHwnd => Error::new_simple(ErrorKind::WindowNotFound),
 		win::ErrorKind::Os => Error::new_custom(ErrorKind::Os, unsafe { err.into_os_unchecked() }),
@@ -73,15 +108,11 @@ pub fn selected_items() -> Result<Vec<String>, Error> {
 	})?;
 	
 	let regex = regex!("^(?:(Progman|WorkerW)|(?:Cabinet|Explore)WClass)$");
-	let Some(captures) = regex.captures(&class_name) else {
-		return Err(Error::new_simple(ErrorKind::NotInExplorer));
-	};
 	
-	let is_desktop = captures.get(1).is_some();
-	let (job, promise) = Job::new((!is_desktop).then_some(hwnd));
-	
-	get_worker().send(job).unwrap();
-	Ok(promise.recv().unwrap()?)
+	match regex.captures(&class_name) {
+		Some(c) => Ok(c.get(1).is_some()),
+		None => Err(Error::new_simple(ErrorKind::NotInExplorer))
+	}
 }
 
 fn shell() -> Result<IShellDispatch, OsError> {
@@ -104,14 +135,78 @@ fn worker(rx: Receiver<Job>) {
 	unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).unwrap(); }
 	
 	for job in rx {
-		let response = match job.hwnd {
-			Some(hwnd) => inner(hwnd),
-			None => inner_desktop()
-		};
-		job.tx.send(response).unwrap();
+		match job {
+			Job::SelectedItems { hwnd, tx } => {
+				let response = match hwnd {
+					Some(hwnd) => sel_items(hwnd),
+					None => sel_items_desktop()
+				};
+				tx.send(response).unwrap();
+			}
+			Job::Tab { hwnd, tx } => {
+				let response = match hwnd {
+					Some(hwnd) => tab_path(hwnd),
+					None => tab_path_desktop()
+				};
+				tx.send(response).unwrap();
+			}
+		}
 	}
 	
-	fn inner(hwnd: HWND) -> Result<Vec<String>, OsError> {
+	fn sel_items(hwnd: HWND) -> Result<Box<[String]>, OsError> {
+		sel_items_inner(get_focused_iwba(hwnd)?)
+	}
+	
+	fn sel_items_desktop() -> Result<Box<[String]>, OsError> {
+		sel_items_inner(get_desktop_iwba()?)
+	}
+	
+	fn sel_items_inner(item: IWebBrowserApp) -> Result<Box<[String]>, OsError> {
+		unsafe {
+			let selected_items = item
+				.Document().context("failed to get item Document")?
+				.cast::<IShellFolderViewDual>().context("failed to query IShellFolderViewDual")?
+				.SelectedItems().context("failed to get selected items")?;
+		
+			let count: i32 = selected_items.Count().context("failed to get selected items' count")?;
+			let mut paths = Box::<[String]>::new_uninit_slice(count as usize);
+			
+			for i in 0..count {
+				let path = selected_items
+					.Item(&i.into()).context("failed to get selected item")?
+					.Path().context("failed to get selected item's path")
+					.and_then(|p| Ok(String::from_utf16_lossy(&p)))?;
+				
+				paths[i as usize].write(path);
+			}
+			
+			Ok(paths.assume_init())
+		}
+	}
+
+	fn tab_path(hwnd: HWND) -> Result<String, OsError> {
+		tab_path_inner(get_focused_iwba(hwnd)?)
+	}
+	
+	fn tab_path_desktop() -> Result<String, OsError> {
+		tab_path_inner(get_desktop_iwba()?)
+	}
+	
+	fn tab_path_inner(item: IWebBrowserApp) -> Result<String, OsError> {
+		let path = unsafe {
+			item
+				.Document().context("failed to get item Document")?
+				.cast::<IShellFolderViewDual>().context("failed to query IShellFolderViewDual")?
+				.Folder().context("failed to get Folder")?
+				.cast::<Folder2>().context("failed to query Folder2")?
+				.Self_().context("failed to get Self")?
+				.Path().context("failed to get Path")?
+		};
+		
+		Ok(String::from_utf16_lossy(&path))
+	}
+	
+	fn get_focused_iwba(hwnd: HWND) -> Result<IWebBrowserApp, OsError> {
 		unsafe {
 			let focused_tab = FindWindowExW(Some(hwnd), None, w!("ShellTabWindowClass"), None)
 				.context("failed to find 'ShellTabWindowClass' control")?;
@@ -135,44 +230,20 @@ fn worker(rx: Receiver<Job>) {
 					.GetWindow().context("failed to get window")?;
 				
 				if tab == focused_tab {
-					return get_selected_items(item);
+					return Ok(item);
 				}
 			}
 			
-			Ok(Vec::default())
+			Err(OsError::from_win32("focused tab not found", ERROR_NOT_FOUND))
 		}
 	}
 	
-	fn inner_desktop() -> Result<Vec<String>, OsError> {
+	fn get_desktop_iwba() -> Result<IWebBrowserApp, OsError> {
+		let i: VARIANT = (SWC_DESKTOP.0 as u32).into();
 		unsafe {
-			let i: VARIANT = (SWC_DESKTOP.0 as u32).into();
-			let item = shell_windows()?
+			shell_windows()?
 				.Item(&i).context("failed to get Desktop item")?
-				.cast::<IWebBrowserApp>().context("failed to query IWebBrowserApp")?;
-			
-			get_selected_items(item)
-		}
-	}
-	
-	fn get_selected_items(item: IWebBrowserApp) -> Result<Vec<String>, OsError> {
-		unsafe {
-			let selected_items = item
-				.Document().context("failed to get item Document")?
-				.cast::<IShellFolderViewDual>().context("failed to query IShellFolderViewDual")?
-				.SelectedItems().context("failed to get selected items")?;
-		
-			let count: i32 = selected_items.Count().context("failed to get selected items' count")?;
-			let mut paths = Vec::with_capacity(count as usize);
-			
-			for i in 0..count {
-				let path = selected_items
-					.Item(&i.into()).context("failed to get selected item")?
-					.Path().context("failed to get selected item's path")
-					.and_then(|p| Ok(String::from_utf16_lossy(&p)))?;
-				
-				paths.push(path);
-			}
-			Ok(paths)
+				.cast().context("failed to query IWebBrowserApp")
 		}
 	}
 }

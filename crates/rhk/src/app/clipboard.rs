@@ -1,5 +1,4 @@
-use core::fmt;
-use std::{iter::once, mem::forget, ptr, slice};
+use std::{fmt, mem::forget, ptr, slice};
 use crate::common::error::{OsError, Win32ErrResExt};
 use windows_core::{HRESULT, Owned};
 use windows::Win32::{
@@ -66,7 +65,7 @@ fn set_text_inner(text: impl AsRef<str>) -> Result<(), OsError> {
 		
 		let encoded: Vec<u16> = text
 			.encode_utf16()
-			.chain(once(0))
+			.chain(std::iter::once(0))
 			.collect();
 		
 		let g_mem = {

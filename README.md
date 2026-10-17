@@ -14,4 +14,7 @@
 - [ ] tests
 	- [ ] make_input! macro
 - [ ] define app context menu in .rc (https://learn.microsoft.com/en-us/windows/win32/menurc/menu-resource)
-- [ ] implement signing exe (UIA)
+- [ ] implement
+	- [ ] clipboard::wait()
+	- [ ] soundpad API
+	- [ ] signing executable (UIA)
