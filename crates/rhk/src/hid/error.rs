@@ -11,7 +11,7 @@ tagged_error!(
 
 impl Error {
 	pub fn os(&self) -> Option<&OsError> { self.extra() }
-	pub unsafe fn os_unchecked(&self) -> &OsError { self.extra_unchecked() }
+	pub unsafe fn os_unchecked(&self) -> &OsError { unsafe { self.extra_unchecked() } }
 	
 	pub(super) fn new_os(ctx: impl Into<Cow<'static, str>>, err: Win32Error) -> Self {
 		Self::new_custom(ErrorKind::Os, OsError::new(ctx, err))

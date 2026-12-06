@@ -70,6 +70,23 @@ impl From<Win32Error> for OsError {
 	}
 }
 
+#[derive(Debug)]
+pub struct SimpleError(Cow<'static, str>);
+
+impl SimpleError {
+	pub fn new(s: impl Into<Cow<'static, str>>) -> Self {
+		Self(s.into())
+	}
+}
+
+impl fmt::Display for SimpleError {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		write!(f, "{}", self.0)
+	}
+}
+
+impl StdError for SimpleError {}
+
 #[allow(dead_code)]
 pub(crate) trait Win32ErrResExt {
 	type OK;
@@ -164,7 +181,7 @@ macro_rules! tagged_error {
 					}
 				}
 				
-				$internal fn extra_unchecked<E>(&self) -> &E
+				$internal unsafe fn extra_unchecked<E>(&self) -> &E
 				where
 					E: ::core::error::Error + ::core::marker::Send + ::core::marker::Sync + 'static
 				{

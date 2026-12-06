@@ -724,7 +724,7 @@ fn lc_enter() -> HotkeyResult {
 				OK
 			}),
 			_ => Default
-		},
+		}
 		_ => Default
 	}.ok()
 }

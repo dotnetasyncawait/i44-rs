@@ -16,5 +16,4 @@
 - [ ] define app context menu in .rc (https://learn.microsoft.com/en-us/windows/win32/menurc/menu-resource)
 - [ ] implement
 	- [ ] clipboard::wait()
-	- [ ] soundpad API
 	- [ ] signing executable (UIA)

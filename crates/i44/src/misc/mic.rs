@@ -12,12 +12,6 @@ static VOLUME: AtomicU8 = AtomicU8::new(0);
 
 static MIC_DISP_NAME: &str = "FIFINE K670";
 
-#[derive(Debug)]
-struct Paths {
-	mic_unmuted: PathBuf,
-	mic_muted: PathBuf,
-}
-
 pub fn init() {
 	const NAME: &str = "Microphone (FIFINE K670 Microphone)";
 	
@@ -25,6 +19,7 @@ pub fn init() {
 	assert!(mic.name() == NAME, "wrong default mic");
 	
 	let vol = mic.get_volume().expect("failed to get mic volume") as u8;
+	VOLUME.store(vol, Ordering::Relaxed);
 	
 	let mut dir = env::current_dir().expect("failed to get current dir");
 	dir.push("media");

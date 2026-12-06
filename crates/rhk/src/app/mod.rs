@@ -44,9 +44,9 @@ pub fn new() -> App {
 		.expect("failed to build app icon");
 	
 	icon.display(handler::is_suspended() as _).unwrap();
-	ICON.set(icon).expect("icon should not be set");
 	
-	WIN.set(win).expect("WIN should not be set");
+	ICON.set(icon).expect("rhk must be initialized only once");
+	WIN.set(win).expect("WIN is not set if ICON isn't");
 	
 	crate::apps::explorer::init();
 	

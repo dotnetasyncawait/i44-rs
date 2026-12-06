@@ -44,8 +44,8 @@ pub fn set_default() {
 
 pub fn init() {
 	MODE
-		.set(RwLock::new(Mode{ state: ModeState::None }))
-		.expect("mode should only be initialized once");
+		.set(RwLock::new(Mode { state: ModeState::None }))
+		.expect("mode must be initialized only once");
 	
 	let _ = thread::spawn(hid_listener);
 }
