@@ -1,11 +1,11 @@
 #![allow(non_snake_case)]
 
 use crate::common::error::{OsError, Win32ErrResExt, tagged_error};
-use std::{ffi::c_void, fmt, io};
-use std::{collections::HashMap, fs, io::Read, mem, path::Path, sync::{Arc, Mutex, mpsc}, thread};
+use std::{ffi::c_void, fmt, io::{self, Read, Seek}};
+use std::{collections::HashMap, fs, mem, path::Path, sync::{Arc, Mutex, mpsc}, thread};
 use windows_core::{HRESULT, Interface};
 use windows::Win32::Media::Audio::{
-	AudioCategory_GameEffects, WAVEFORMATEX,
+	AudioCategory_GameEffects, WAVEFORMATEXTENSIBLE,
 	XAudio2::{IXAudio2, IXAudio2MasteringVoice, IXAudio2SourceVoice, IXAudio2VoiceCallback, XAUDIO2_BUFFER,
 		XAUDIO2_DEFAULT_CHANNELS, XAUDIO2_DEFAULT_FREQ_RATIO, XAUDIO2_DEFAULT_PROCESSOR, XAUDIO2_DEFAULT_SAMPLERATE,
 		XAUDIO2_END_OF_STREAM}};
@@ -88,7 +88,7 @@ impl XAudio2 {
 		
 		unsafe { self.audio.CreateSourceVoice(
 			&mut source,
-			&chunks.fmt,
+			&chunks.fmt.Format,
 			0,
 			XAUDIO2_DEFAULT_FREQ_RATIO,
 			&self.cb.as_interface(), None, None).context("failed to create source voice")?; } 
@@ -144,12 +144,12 @@ fn parse<P: AsRef<Path>>(path: P) -> Result<Chunks, PlayError> {
 	let t_size = file.metadata()?.len();
 	
 	// https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-
-	// RIFF + fSize + fType + ("fmt " + chSize + <data(16)> + "data" + chSize + <data(al_least_1_byte+padd)>).
+	// RIFF + fSize + fType + ("fmt " + chSize + <data+padd> + "data" + chSize + <data+padd>).
 	
 	let mut riff = [0u8; 12];
+	file.read_exact(&mut riff)?;
 	
 	let is_valid = 
-		file.read(&mut riff)? == riff.len() &&
 		str::from_utf8(&riff[..4]).is_ok_and(|r| r == "RIFF") &&
 		u32::from_le_bytes(riff[4..8].try_into().unwrap()) == (t_size - 8) as u32 &&
 		str::from_utf8(&riff[8..12]).is_ok_and(|t| t == "WAVE");
@@ -158,40 +158,49 @@ fn parse<P: AsRef<Path>>(path: P) -> Result<Chunks, PlayError> {
 		return unsupported_format();
 	}
 	
-	const PCM_LEN: usize = 16; // WAVE_FORMAT_PCM type length
 	let mut fmt = &mut riff[..8];
+	let fmt_chunk_size = loop {
+		file.read_exact(&mut fmt)?;
+		
+		let type_res = str::from_utf8(&fmt[..4]);
+		let size = u32::from_le_bytes(fmt[4..8].try_into().unwrap()) as usize;
+		
+		if !type_res.is_ok_and(|t| t == "fmt ") {
+			file.seek_relative((size + (size & 1)) as i64)?;
+			continue;
+		}
+		
+		if size > size_of::<WAVEFORMATEXTENSIBLE>() {
+			return unsupported_format();
+		}
+		
+		break size;
+	};
 	
-	let is_valid =
-		file.read(&mut fmt)? == fmt.len() && 
-		str::from_utf8(&fmt[..4]).is_ok_and(|t| t == "fmt ") &&
-		u32::from_le_bytes(fmt[4..8].try_into().unwrap()) == PCM_LEN as _;
-	
-	if !is_valid {
-		return unsupported_format();
-	}
-	
-	let mut wave_buff = [0u8; size_of::<WAVEFORMATEX>()];
-	if file.read(&mut wave_buff[..PCM_LEN])? != PCM_LEN {
-		return unsupported_format();
-	}
-	
-	let wave: WAVEFORMATEX = unsafe { core::mem::transmute(wave_buff) };
+	let mut wave_buff = [0u8; size_of::<WAVEFORMATEXTENSIBLE>()];
+	file.read_exact(&mut wave_buff[..fmt_chunk_size])?;
+	let wave = unsafe { core::mem::transmute(wave_buff) };
 	
 	let mut data = fmt;
-	if file.read(&mut data)? != data.len() || !str::from_utf8(&data[..4]).is_ok_and(|d| d == "data") {
-		return unsupported_format();
-	}
-	
-	let size = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
+	let data_chunk_size = loop {
+		file.read_exact(&mut data)?;	
+		
+		let type_res = str::from_utf8(&data[..4]);
+		let size = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
+		
+		if !type_res.is_ok_and(|t| t == "data") {
+			file.seek_relative((size + (size & 1)) as i64)?;
+			continue;
+		}
+		
+		break size;
+	};
 	
 	// TODO: is this sound?
-	let mut data = unsafe { Box::<[u8]>::new_uninit_slice(size).assume_init() };
+	let mut data = unsafe { Box::<[u8]>::new_uninit_slice(data_chunk_size).assume_init() };
+	file.read_exact(&mut data)?;
 	
-	if file.read(&mut data)? != size {
-		unsupported_format()
-	} else {
-		Ok(Chunks { fmt: wave, data })
-	}
+	Ok(Chunks { fmt: wave, data })
 }
 
 fn unsupported_format<T>() -> Result<T, PlayError> {
@@ -199,7 +208,7 @@ fn unsupported_format<T>() -> Result<T, PlayError> {
 }
 
 struct Chunks {
-	fmt: WAVEFORMATEX,
+	fmt: WAVEFORMATEXTENSIBLE,
 	data: Box<[u8]>,
 }
 

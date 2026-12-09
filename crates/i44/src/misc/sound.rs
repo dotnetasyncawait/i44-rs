@@ -4,7 +4,7 @@ use rhk::misc::xaudio2::{XAudio2, PlayError};
 static AUDIO: OnceLock<XAudio2> = OnceLock::new();
 
 fn get_audio() -> &'static XAudio2 {
-	AUDIO.get().expect("audio should be initialized")
+	AUDIO.get().expect("sound should be initialized")
 }
 
 pub fn init() {
