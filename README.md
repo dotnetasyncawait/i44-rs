@@ -1,6 +1,14 @@
 # i44-rs
 
 ## TODO
+- [ ] audio
+	- [ ] decode PCM data from .mp3 file using Media Foundation (to be able to play .mp3 files using XAudio2)
+		- [ ] https://learn.microsoft.com/en-us/windows/win32/medfound/tutorial--decoding-audio
+	- [x] record microphone (capture device)
+	- [x] record speakers (render device)
+	- [ ] play sound into a render device without using XAudio2
+	- [ ] make better names for recorded files
+	- [ ] play sound directly into a capture device (like Soundpad does) without v-cable
 - [ ] ui
 	- [ ] command runner
 	- [ ] mode display
