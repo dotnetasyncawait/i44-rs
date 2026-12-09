@@ -1,11 +1,11 @@
-use std::{env, sync::{OnceLock, atomic::{AtomicBool, AtomicU8, Ordering}}, process::Command, path::PathBuf};
+use std::{env, sync::{OnceLock, atomic::{AtomicBool, AtomicU8, Ordering}}, process::Command};
 use rhk::misc::audio::{self, Device, DeviceType, VolumeNotfEvent};
 use rhk::{common::error::{Error, OsError, OK}, tray_icon::{TrayIcon, IconEvent}};
-use super::sound;
+use super::sound::{self, Sound};
 
 static MIC: OnceLock<Device> = OnceLock::new();
 static ICON: OnceLock<TrayIcon> = OnceLock::new();
-static PATHS: OnceLock<[PathBuf; 2]> = OnceLock::new();
+static SOUNDS: OnceLock<[Sound; 2]> = OnceLock::new();
 
 static MUTED: AtomicBool = AtomicBool::new(false);
 static VOLUME: AtomicU8 = AtomicU8::new(0);
@@ -40,8 +40,12 @@ pub fn init() {
 	mic.on_volume_update(volume_handler).expect("failed to add volume handler");
 	MIC.set(mic).expect("MIC should not be set");
 	
-	let paths = [ dir.join("Windows Hardware Insert.wav"), dir.join("Windows Hardware Fail.wav") ];
-	PATHS.set(paths).expect("Paths should not be set");
+	let sounds = [
+		sound::parse(dir.join("Windows Hardware Insert.wav")).expect("failed to parse sound 1"),
+		sound::parse(dir.join("Windows Hardware Fail.wav")).expect("failed to parse sound 2"),
+	];
+	
+	SOUNDS.set(sounds).expect("sounds should not be set");
 }
 
 pub fn tgl_mute() -> Result<bool, OsError> {
@@ -56,8 +60,8 @@ fn get_icon() -> &'static TrayIcon {
 	ICON.get().expect("ICON should be initialized")
 }
 
-fn get_paths() -> &'static [PathBuf; 2] {
-	PATHS.get().expect("Paths should be initialized")
+fn get_sounds() -> &'static [Sound; 2] {
+	SOUNDS.get().expect("SOUNDS should be initialized")
 }
 
 fn icon_handler(_: &TrayIcon, event: IconEvent) -> Result<(), Error> {
@@ -82,7 +86,7 @@ fn volume_handler(event: &VolumeNotfEvent) -> Result<(), Error> {
 	if MUTED.swap(muted, Ordering::Relaxed) != muted {
 		let index = muted as usize;
 		icon.display(index)?;
-		sound::play_vol(&get_paths()[index], 50)?;
+		sound::play_vol(&get_sounds()[index], 50)?;
 	}
 	
 	OK

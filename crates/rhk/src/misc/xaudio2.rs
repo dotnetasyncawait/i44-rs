@@ -1,8 +1,7 @@
 #![allow(non_snake_case)]
 
 use crate::common::error::{OsError, Win32ErrResExt, tagged_error};
-use std::{ffi::c_void, fmt, io::{self, Read, Seek}};
-use std::{collections::HashMap, fs, mem, path::Path, sync::{Arc, Mutex, mpsc}, thread};
+use std::{ffi::c_void, fmt, io::{self, Read, Seek}, fs, mem, path::Path, sync::{Arc, mpsc}, thread};
 use windows_core::{HRESULT, Interface};
 use windows::Win32::Media::Audio::{
 	AudioCategory_GameEffects, WAVEFORMATEXTENSIBLE,
@@ -11,25 +10,24 @@ use windows::Win32::Media::Audio::{
 		XAUDIO2_END_OF_STREAM}};
 
 tagged_error!(
-	PlayError,
-	PlayErrorKind { UnsupportedFormat, NotFound, Io, Os }
+	ParseError,
+	ParseErrorKind { NotFound, UnsupportedFormat, Io, Os }
 );
 
-impl From<io::Error> for PlayError {
+impl From<io::Error> for ParseError {
 	fn from(value: io::Error) -> Self {
-		Self::new_custom(PlayErrorKind::Io, value)
+		Self::new_custom(ParseErrorKind::Io, value)
 	}
 }
 
-impl From<OsError> for PlayError {
+impl From<OsError> for ParseError {
 	fn from(value: OsError) -> Self {
-		Self::new_custom(PlayErrorKind::Os, value)
+		Self::new_custom(ParseErrorKind::Os, value)
 	}
 }
 
 pub struct XAudio2 {
 	audio: IXAudio2,
-	cache: Mutex<HashMap<Box<Path>, Arc<Chunks>>>,
 	cb: ScopedVoiceCallback,
 }
 
@@ -51,44 +49,29 @@ impl XAudio2 {
 		let (tx, rx) = mpsc::channel::<usize>();
 		
 		_ = thread::spawn(|| {
-			for source in rx {
-				unsafe { IXAudio2SourceVoice::from_raw(source as *mut c_void).DestroyVoice(); }
+			for raw_item in rx {
+				let item = unsafe { Box::from_raw(raw_item as *mut Item) };
+				unsafe { item.source.DestroyVoice(); }
 			}
 		});
 		
-		Ok(Self { audio, cache: Mutex::new(HashMap::new()), cb: VoiceCallback::new(tx) })
+		Ok(Self { audio, cb: VoiceCallback::new(tx) })
 	}
 	
-	pub fn play<P: AsRef<Path>>(&self, path: P) -> Result<(), PlayError> {
-		self.play_inner(path, None)
+	pub fn play(&self, sound: &Sound) -> Result<(), OsError> {
+		self.play_inner(sound, None)
 	}
 	
-	pub fn play_vol<P: AsRef<Path>>(&self, path: P, vol: u8) -> Result<(), PlayError> {
-		self.play_inner(path, Some(vol))
+	pub fn play_vol(&self, sound: &Sound, vol: u8) -> Result<(), OsError> {
+		self.play_inner(sound, Some(vol))
 	}
 	
-	fn play_inner<P: AsRef<Path>>(&self, path: P, vol: Option<u8>) -> Result<(), PlayError> {
-		let mut cache = self.cache.lock().unwrap();
-		let key = path.as_ref();
-		
-		let chunks = match cache.get(key) {
-			Some(ch) => Arc::clone(&ch),
-			None => {
-				drop(cache);
-				let ch = Arc::new(parse(&path)?);
-				let key = Box::from(key);
-				cache = self.cache.lock().unwrap();
-				_ = cache.insert(key, Arc::clone(&ch));
-				ch
-			}
-		};
-		drop(cache);
-		
+	fn play_inner(&self, sound: &Sound, vol: Option<u8>) -> Result<(), OsError> {
 		let mut source: Option<IXAudio2SourceVoice> = None;
 		
 		unsafe { self.audio.CreateSourceVoice(
 			&mut source,
-			&chunks.fmt.Format,
+			&sound.chunks.fmt.Format,
 			0,
 			XAUDIO2_DEFAULT_FREQ_RATIO,
 			&self.cb.as_interface(), None, None).context("failed to create source voice")?; } 
@@ -100,11 +83,13 @@ impl XAudio2 {
 			unsafe { source.SetVolume(vol as f32 / 100f32, 0).context("failed to set volume")?; }
 		}
 		
+		let item = Item::new(source.clone(), sound.clone());
+		
 		let buffer = XAUDIO2_BUFFER {
 			Flags: XAUDIO2_END_OF_STREAM,
-			AudioBytes: chunks.data.len() as u32,
-			pAudioData: chunks.data.as_ptr(),
-			pContext: source.as_raw(),
+			AudioBytes: sound.chunks.data.len() as u32,
+			pAudioData: sound.chunks.data.as_ptr(),
+			pContext: Box::into_raw(Box::new(item)) as *mut c_void,
 			..Default::default()
 		};
 		
@@ -135,9 +120,25 @@ unsafe fn xaudio2_create(audio2: *mut Option<IXAudio2>, flags: u32, processor: u
 		.context("failed to create XAudio2") }
 }
 
-fn parse<P: AsRef<Path>>(path: P) -> Result<Chunks, PlayError> {
+struct Item {
+	source: IXAudio2SourceVoice,
+	_sound: Sound, // must be kept until the voice is destroyed
+}
+
+impl Item {
+	fn new(source: IXAudio2SourceVoice, sound: Sound) -> Self {
+		Self { source, _sound: sound }
+	}
+}
+
+#[derive(Debug, Clone)]
+pub struct Sound {
+	chunks: Arc<Chunks>,
+}
+
+pub fn parse(path: impl AsRef<Path>) -> Result<Sound, ParseError> {
 	let mut file = fs::File::open(&path).map_err(|err| match err.kind() {
-		io::ErrorKind::NotFound => PlayError::new_simple(PlayErrorKind::NotFound),
+		io::ErrorKind::NotFound => ParseError::new_simple(ParseErrorKind::NotFound),
 		_ => err.into()
 	})?;
 	
@@ -196,15 +197,14 @@ fn parse<P: AsRef<Path>>(path: P) -> Result<Chunks, PlayError> {
 		break size;
 	};
 	
-	// TODO: is this sound?
 	let mut data = unsafe { Box::<[u8]>::new_uninit_slice(data_chunk_size).assume_init() };
 	file.read_exact(&mut data)?;
 	
-	Ok(Chunks { fmt: wave, data })
+	Ok(Sound { chunks: Arc::new(Chunks { fmt: wave, data }) })
 }
 
-fn unsupported_format<T>() -> Result<T, PlayError> {
-	Err(PlayError::new_simple(PlayErrorKind::UnsupportedFormat))
+fn unsupported_format<T>() -> Result<T, ParseError> {
+	Err(ParseError::new_simple(ParseErrorKind::UnsupportedFormat))
 }
 
 struct Chunks {

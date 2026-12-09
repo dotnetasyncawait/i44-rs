@@ -1,5 +1,6 @@
 use std::{path::Path, sync::OnceLock};
-use rhk::misc::xaudio2::{XAudio2, PlayError};
+use rhk::{common::error::OsError, misc::xaudio2::{self, ParseError, XAudio2}};
+pub use rhk::misc::xaudio2::Sound;
 
 static AUDIO: OnceLock<XAudio2> = OnceLock::new();
 
@@ -12,11 +13,10 @@ pub fn init() {
 	AUDIO.set(audio).expect("sound should not be set");
 }
 
-#[allow(dead_code)]
-pub fn play(path: impl AsRef<Path>) -> Result<(), PlayError> {
-	get_audio().play(path)
+pub fn parse(path: impl AsRef<Path>) -> Result<Sound, ParseError> {
+	xaudio2::parse(path)
 }
 
-pub fn play_vol(path: impl AsRef<Path>, vol: u8) -> Result<(), PlayError> {
-	get_audio().play_vol(path, vol)
+pub fn play_vol(sound: &Sound, vol: u8) -> Result<(), OsError> {
+	get_audio().play_vol(sound, vol)
 }
