@@ -1,7 +1,8 @@
 #![allow(non_snake_case)]
 
 use crate::common::error::{OsError, Win32ErrResExt, tagged_error};
-use std::{ffi::c_void, fmt, io::{self, Read, Seek}, fs, mem, path::Path, sync::{Arc, mpsc}, thread};
+use std::{collections::HashMap, ffi::c_void, fmt, fs, io::{self, Read, Seek}, mem, path::Path};
+use std::{sync::{Arc, Mutex, mpsc}, thread};
 use windows_core::{HRESULT, Interface};
 use windows::Win32::Media::Audio::{
 	AudioCategory_GameEffects, WAVEFORMATEXTENSIBLE,
@@ -28,6 +29,8 @@ impl From<OsError> for ParseError {
 
 pub struct XAudio2 {
 	audio: IXAudio2,
+	m_voice: IXAudio2MasteringVoice,
+	s_voices: Arc<Mutex<HashMap<usize, Sound>>>,
 	cb: ScopedVoiceCallback,
 }
 
@@ -45,17 +48,20 @@ impl XAudio2 {
 			XAUDIO2_DEFAULT_SAMPLERATE,
 			0, None, None, AudioCategory_GameEffects).context("failed to create mastering voice")?; }
 		
-		_ = m_voice;
-		let (tx, rx) = mpsc::channel::<usize>();
+		let s_voices = Arc::new(Mutex::new(HashMap::new()));
+		let s_voices2 = Arc::clone(&s_voices);
 		
-		_ = thread::spawn(|| {
-			for raw_item in rx {
-				let item = unsafe { Box::from_raw(raw_item as *mut Item) };
-				unsafe { item.source.DestroyVoice(); }
+		let (tx, rx) = mpsc::channel::<usize>();
+		_ = thread::spawn(move || {
+			for raw_voice in rx {
+				let sound = s_voices2.lock().unwrap().remove(&raw_voice);
+				if sound.is_some() {
+					unsafe { IXAudio2SourceVoice::from_raw(raw_voice as *mut c_void).DestroyVoice(); }
+				}
 			}
 		});
 		
-		Ok(Self { audio, cb: VoiceCallback::new(tx) })
+		Ok(Self { audio, m_voice: m_voice.unwrap(), s_voices, cb: VoiceCallback::new(tx) })
 	}
 	
 	pub fn play(&self, sound: &Sound) -> Result<(), OsError> {
@@ -83,15 +89,19 @@ impl XAudio2 {
 			unsafe { source.SetVolume(vol as f32 / 100f32, 0).context("failed to set volume")?; }
 		}
 		
-		let item = Item::new(source.clone(), sound.clone());
-		
 		let buffer = XAUDIO2_BUFFER {
 			Flags: XAUDIO2_END_OF_STREAM,
 			AudioBytes: sound.chunks.data.len() as u32,
 			pAudioData: sound.chunks.data.as_ptr(),
-			pContext: Box::into_raw(Box::new(item)) as *mut c_void,
+			pContext: source.as_raw(),
 			..Default::default()
 		};
+		
+		assert!(self.s_voices
+			.lock()
+			.unwrap()
+			.insert(source.as_raw() as usize, sound.clone())
+			.is_none());
 		
 		unsafe { source.SubmitSourceBuffer(&buffer, None).context("failed so submit source buffer")?; }
 		unsafe { source.Start(0, 0).context("failed to start source voice")?; }
@@ -108,6 +118,16 @@ impl fmt::Debug for XAudio2 {
 	}
 }
 
+impl Drop for XAudio2 {
+	fn drop(&mut self) {
+		let mut s_voices = self.s_voices.lock().unwrap();
+		for (raw_voice, _sound) in s_voices.drain() {
+			unsafe { IXAudio2SourceVoice::from_raw(raw_voice as *mut c_void).DestroyVoice(); }
+		}
+		unsafe { self.m_voice.DestroyVoice(); }
+	}
+}
+
 unsafe impl Sync for XAudio2 {}
 unsafe impl Send for XAudio2 {}
 
@@ -118,17 +138,6 @@ unsafe fn xaudio2_create(audio2: *mut Option<IXAudio2>, flags: u32, processor: u
 	unsafe { XAudio2Create(mem::transmute(audio2), flags, processor)
 		.ok()
 		.context("failed to create XAudio2") }
-}
-
-struct Item {
-	source: IXAudio2SourceVoice,
-	_sound: Sound, // must be kept until the voice is destroyed
-}
-
-impl Item {
-	fn new(source: IXAudio2SourceVoice, sound: Sound) -> Self {
-		Self { source, _sound: sound }
-	}
 }
 
 #[derive(Debug, Clone)]
