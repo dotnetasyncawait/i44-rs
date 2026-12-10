@@ -25,3 +25,7 @@
 - [ ] implement
 	- [ ] clipboard::wait()
 	- [ ] signing executable (UIA)
+
+
+
+Ебнешься из-за того, сколько всего тут написано))
