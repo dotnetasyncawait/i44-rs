@@ -1,7 +1,7 @@
 use rhk::{
 	App,
 	apps::vscode, input::{make, hotstr::{Hotstr, clipb, clipb_no_restore, input}},
-	misc::{self, win},
+	misc::{self, win, time},
 	common::error::Error};
 
 type HotstrResult = Result<Hotstr, Error>;
@@ -45,10 +45,10 @@ impl AppExt for App {
 			.hotstr(":mb", || input(make!("MsgBox()" LEFT)).ok())
 			.hotstr(":guid", || clipb_no_restore(misc::make_guid()?).ok())
 			.hotstr(":host", get_host)
+			.hotstr(":gt",  || clipb(time::now_fmt("hh:mm:ss tt")).ok())
+			.hotstr(":gd",  || clipb(time::now_fmt("dd-MMM-yyyy")).ok())
+			.hotstr(":gdt", || clipb(time::now_fmt("dd-MMM-yyyy hh:mm:ss tt")).ok())
 			
-			.hotstr(":gt",  || todo!()) // "hh:mm:ss tt"
-			.hotstr(":gd",  || todo!()) // "dd-MMM-yy"
-			.hotstr(":gdt", || todo!()) // "dd-MMM-yy hh:mm:ss tt"
 			.hotstr(":@", || todo!()) // menu
 	}
 }

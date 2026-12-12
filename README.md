@@ -16,8 +16,6 @@
 - [ ] remove terminal once ui error-messages are implemented
 - [ ] produce better errors for make_input!() macro
 - [ ] hotstrs
-	- [ ] get date/time, format date/time
-	- [ ] :gd, :gt, :gdt hotstrs
 	- [ ] :@ hotstr (menu)
 - [ ] tests
 	- [ ] make_input! macro

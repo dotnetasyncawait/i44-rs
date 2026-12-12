@@ -8,7 +8,8 @@ fn main() {
 fn copy_media_dir() {
 	let dst = PathBuf::from(env::var("OUT_DIR").unwrap())
 		.ancestors()
-		.nth(3)
+		.find(|&p| p.file_name().is_some_and(|f| f == "build"))
+		.and_then(|p| p.parent())
 		.unwrap()
 		.join("media");
 	
