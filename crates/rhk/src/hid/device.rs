@@ -248,29 +248,33 @@ impl DeviceInfo {
 #[derive(Default)]
 pub struct DevicePath {
 	/// The original `SP_DEVICE_INTERFACE_DETAIL_DATA_W` containing null-terminated, UTF-16 string.
-	path: Box<[u8]>,
+	path: Box<[u32]>,
 }
 
 impl DevicePath {
-	pub(super) fn new(path: Box<[u8]>) -> Self {
+	pub(super) fn new(path: Box<[u32]>) -> Self {
 		Self { path }
 	}
 	
 	pub(super) fn as_ptr(&self) -> *const u16 {
-		self.path[4..].as_ptr() as _
+		self.path[1..].as_ptr() as _
 	}
 }
 
 impl fmt::Debug for DevicePath {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		write!(f, "{:?}", self.to_string())
+		write!(f, "{self:?}")
 	}
 }
 
 impl fmt::Display for DevicePath {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		let size = (self.path.len() - 4) / 2 - 1; // - 4(cbSize) / 2(u8 -> u16) - 1(NULL)
-		let s = String::from_utf16_lossy(unsafe { slice::from_raw_parts(self.as_ptr(), size) });
-		write!(f, "{s}")
+		let size = (self.path.len() - 1) * 2 - 1; // -cbSize & (u32->u16) & -NULL
+		let mut s = String::from_utf16_lossy(unsafe { slice::from_raw_parts(self.as_ptr(), size) });
+		
+		// Since the allocation is 4-byte aligned, there may be one extra NULL-byte.
+		if s.ends_with('\0') { s.pop(); }
+		
+		f.write_str(&s)
 	}
 }

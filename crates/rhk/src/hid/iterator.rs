@@ -64,11 +64,10 @@ fn get_device(path: DevicePath) -> Result<DeviceInfo, (Error, DevicePath)> {
 	if unsafe { !HidD_GetPreparsedData(*hdev, &mut data) } {
 		return Err((Error::os_from_thread("failed to get preparsed data"), path));
 	}
-	let data = PreparsedDataFreeGuard(data);
+	let data = mem::DropGuard::new(data, |d| _ = unsafe { HidD_FreePreparsedData(d) });
 	
 	let mut caps = HIDP_CAPS::default();
-	let status = unsafe { HidP_GetCaps(data.0, &mut caps) };
-	
+	let status = unsafe { HidP_GetCaps(*data, &mut caps) };
 	if status != HIDP_STATUS_SUCCESS {
 		return Err((Error::os_from_nt("failed to get caps", status), path));
 	}
@@ -111,14 +110,6 @@ fn get_device(path: DevicePath) -> Result<DeviceInfo, (Error, DevicePath)> {
 		buff[0] = 0;
 		ret
 	}
-	
-	struct PreparsedDataFreeGuard(PHIDP_PREPARSED_DATA);
-	
-	impl Drop for PreparsedDataFreeGuard {
-		fn drop(&mut self) {
-			_ = unsafe { HidD_FreePreparsedData(self.0) };
-		}
-	}
 }
 
 fn list_paths() -> Result<Box<[DevicePath]>, Error> {
@@ -156,12 +147,12 @@ fn list_paths() -> Result<Box<[DevicePath]>, Error> {
 			return Err(Error::new_os("failed to get Device Interface Detail size", err));
 		}
 		
-		let mut buf = Box::<[u8]>::new_uninit_slice(required_size as _);
+		let mut buf = Box::<[u32]>::new_zeroed_slice(required_size.div_ceil(4) as _);
 		let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
 		
 		unsafe {
 			(*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as _;
-			SetupDiGetDeviceInterfaceDetailW(*h_devinfo, &dev_idata, Some(detail), buf.len() as _, None, None)
+			SetupDiGetDeviceInterfaceDetailW(*h_devinfo, &dev_idata, Some(detail), required_size as _, None, None)
 				.context("failed to get Device Interface Detail")?;
 		}
 		
