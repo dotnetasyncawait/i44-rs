@@ -91,11 +91,76 @@ fn build_rc(manifest_path: &Path, rc_path: &Path) {
 	
 	fs::write(rc_path, rc).unwrap();
 	
-	// Note: this only works if 'rc.exe' is reachable via PATH env variable,
-	// which is "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64".
-	// TODO: use fully qualified path
-	Command::new("rc")
+	Command::new(rc_exe_path())
 		.arg(rc_path)
 		.status()
 		.unwrap();
+}
+
+fn rc_exe_path() -> PathBuf {
+	use std::{ffi::OsString, str};
+	use std::os::windows::ffi::OsStringExt;
+	use windows::core::w;
+	use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY};
+	
+	let mut required = 0;
+	let subkey = w!(r"SOFTWARE\Microsoft\Windows Kits\Installed Roots");
+	let value = w!("KitsRoot10");
+	
+	unsafe { RegGetValueW(
+		HKEY_LOCAL_MACHINE,
+		subkey,
+		value,
+		RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY,
+		None,
+		None,
+		Some(&mut required)) }.ok().unwrap();
+	
+	let mut buf = vec![0u16; required.div_ceil(2) as usize];
+	
+	unsafe { RegGetValueW(
+		HKEY_LOCAL_MACHINE,
+		subkey,
+		value,
+		RRF_RT_REG_SZ | RRF_SUBKEY_WOW6432KEY,
+		None,
+		Some(buf.as_mut_ptr().cast()),
+		Some(&mut required)) }.ok().unwrap();
+	
+	let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+	let path = PathBuf::from(OsString::from_wide(&buf[..len])).join("bin");
+	
+	let mut latest: Option<(SdkVersion, OsString)> = None;
+	
+	for dir in fs::read_dir(&path).unwrap().filter_map(|x| x.ok()) {
+		let name = dir.file_name();
+		
+		if let Ok(curr) = name.to_string_lossy().parse() {
+			match latest {
+				Some((x, _)) => if curr <= x { continue },
+				None => {}
+			}
+			_ = latest.insert((curr, name));
+		}
+	}
+	
+	let (_, s) = latest.expect("no Sdk version is found");
+	return path.join(s).join(r"x64\rc.exe");
+	
+	#[derive(PartialEq, PartialOrd, Clone, Copy)]
+	struct SdkVersion(u16, u16, u16, u16);
+
+	impl str::FromStr for SdkVersion {
+		type Err = ();
+		
+		fn from_str(s: &str) -> Result<Self, Self::Err> {
+			let mut items = s.splitn(4, '.');
+			Ok(Self(
+				items.next().ok_or(())?.parse().map_err(|_| ())?,
+				items.next().ok_or(())?.parse().map_err(|_| ())?,
+				items.next().ok_or(())?.parse().map_err(|_| ())?,
+				items.next().ok_or(())?.parse().map_err(|_| ())?
+			))
+		}
+	}
 }
