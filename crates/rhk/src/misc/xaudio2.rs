@@ -1,31 +1,15 @@
 #![allow(non_snake_case)]
 
-use crate::common::error::{OsError, Win32ErrResExt, tagged_error};
-use std::{collections::HashMap, ffi::c_void, fmt, fs, io::{self, Read, Seek}, mem, path::Path};
+use crate::common::error::{OsError, Win32ErrResExt};
+use std::{collections::HashMap, ffi::c_void, fmt, mem};
 use std::{sync::{Arc, Mutex, mpsc}, thread};
 use windows_core::{HRESULT, Interface};
 use windows::Win32::Media::Audio::{
-	AudioCategory_GameEffects, WAVEFORMATEXTENSIBLE,
+	AudioCategory_GameEffects,
 	XAudio2::{IXAudio2, IXAudio2MasteringVoice, IXAudio2SourceVoice, IXAudio2VoiceCallback, XAUDIO2_BUFFER,
 		XAUDIO2_DEFAULT_CHANNELS, XAUDIO2_DEFAULT_FREQ_RATIO, XAUDIO2_DEFAULT_PROCESSOR, XAUDIO2_DEFAULT_SAMPLERATE,
 		XAUDIO2_END_OF_STREAM}};
-
-tagged_error!(
-	ParseError,
-	ParseErrorKind { NotFound, UnsupportedFormat, Io, Os }
-);
-
-impl From<io::Error> for ParseError {
-	fn from(value: io::Error) -> Self {
-		Self::new_custom(ParseErrorKind::Io, value)
-	}
-}
-
-impl From<OsError> for ParseError {
-	fn from(value: OsError) -> Self {
-		Self::new_custom(ParseErrorKind::Os, value)
-	}
-}
+use super::audio::Sound;
 
 pub struct XAudio2 {
 	audio: IXAudio2,
@@ -138,95 +122,6 @@ unsafe fn xaudio2_create(audio2: *mut Option<IXAudio2>, flags: u32, processor: u
 	unsafe { XAudio2Create(mem::transmute(audio2), flags, processor)
 		.ok()
 		.context("failed to create XAudio2") }
-}
-
-#[derive(Debug, Clone)]
-pub struct Sound {
-	chunks: Arc<Chunks>,
-}
-
-pub fn parse(path: impl AsRef<Path>) -> Result<Sound, ParseError> {
-	let mut file = fs::File::open(&path).map_err(|err| match err.kind() {
-		io::ErrorKind::NotFound => ParseError::new_simple(ParseErrorKind::NotFound),
-		_ => err.into()
-	})?;
-	
-	let t_size = file.metadata()?.len();
-	
-	// https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-
-	// RIFF + fSize + fType + ("fmt " + chSize + <data+padd> + "data" + chSize + <data+padd>).
-	
-	let mut riff = [0u8; 12];
-	file.read_exact(&mut riff)?;
-	
-	let is_valid = 
-		str::from_utf8(&riff[..4]).is_ok_and(|r| r == "RIFF") &&
-		u32::from_le_bytes(riff[4..8].try_into().unwrap()) == (t_size - 8) as u32 &&
-		str::from_utf8(&riff[8..12]).is_ok_and(|t| t == "WAVE");
-	
-	if !is_valid {
-		return unsupported_format();
-	}
-	
-	let mut fmt = &mut riff[..8];
-	let fmt_chunk_size = loop {
-		file.read_exact(&mut fmt)?;
-		
-		let type_res = str::from_utf8(&fmt[..4]);
-		let size = u32::from_le_bytes(fmt[4..8].try_into().unwrap()) as usize;
-		
-		if !type_res.is_ok_and(|t| t == "fmt ") {
-			file.seek_relative((size + (size & 1)) as i64)?;
-			continue;
-		}
-		
-		if size > size_of::<WAVEFORMATEXTENSIBLE>() {
-			return unsupported_format();
-		}
-		
-		break size;
-	};
-	
-	let mut wave_buff = [0u8; size_of::<WAVEFORMATEXTENSIBLE>()];
-	file.read_exact(&mut wave_buff[..fmt_chunk_size])?;
-	let wave = unsafe { core::mem::transmute(wave_buff) };
-	
-	let mut data = fmt;
-	let data_chunk_size = loop {
-		file.read_exact(&mut data)?;	
-		
-		let type_res = str::from_utf8(&data[..4]);
-		let size = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
-		
-		if !type_res.is_ok_and(|t| t == "data") {
-			file.seek_relative((size + (size & 1)) as i64)?;
-			continue;
-		}
-		
-		break size;
-	};
-	
-	let mut data = unsafe { Box::<[u8]>::new_uninit_slice(data_chunk_size).assume_init() };
-	file.read_exact(&mut data)?;
-	
-	Ok(Sound { chunks: Arc::new(Chunks { fmt: wave, data }) })
-}
-
-fn unsupported_format<T>() -> Result<T, ParseError> {
-	Err(ParseError::new_simple(ParseErrorKind::UnsupportedFormat))
-}
-
-struct Chunks {
-	fmt: WAVEFORMATEXTENSIBLE,
-	data: Box<[u8]>,
-}
-
-impl fmt::Debug for Chunks {
-	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		f.debug_struct("Chunks")
-			// TODO
-			.finish()
-	}
 }
 
 

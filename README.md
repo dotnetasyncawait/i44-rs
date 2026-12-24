@@ -7,6 +7,7 @@
 	- [x] record microphone (capture device)
 	- [x] record speakers (render device)
 	- [ ] play sound into a render device without using XAudio2
+		- [ ] https://learn.microsoft.com/en-us/windows/win32/coreaudio/rendering-a-stream
 	- [ ] make better names for recorded files
 	- [ ] play sound directly into a capture device (like Soundpad does) without v-cable
 - [ ] ui

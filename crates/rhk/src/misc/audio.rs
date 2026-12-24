@@ -1,6 +1,6 @@
-use std::{ffi::c_void, fmt, fs::{self, File}, mem::DropGuard, ptr, slice, thread::{self, JoinHandle}};
+use std::{ffi::c_void, fmt, fs::{self, File}, mem::DropGuard, ptr, slice, sync::Arc, thread::{self, JoinHandle}};
 use std::{io::{self, BufWriter, Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}};
-use crate::common::{error::{Error, OsError, Win32ErrResExt}, native::NonNullHANDLE};
+use crate::common::{error::{Error, OsError, Win32ErrResExt, tagged_error}, native::NonNullHANDLE};
 use windows::Win32::{
 	Foundation::HANDLE,
 	Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
@@ -12,7 +12,8 @@ use windows::Win32::{
 		DEVICE_STATE_UNPLUGGED, DEVICE_STATEMASK_ALL, EDataFlow, IMMDevice, IMMDeviceCollection, IMMDeviceEnumerator,
 		IMMEndpoint, MMDeviceEnumerator, eConsole, eRender, AUDIO_VOLUME_NOTIFICATION_DATA, IAudioCaptureClient, IAudioClient,
 		AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR,
-		AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEX}};
+		AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEX,
+		WAVEFORMATEXTENSIBLE}};
 use windows::core::{Interface, implement, Owned};
 
 type VolumeNotfHandler = fn(&VolumeNotfEvent) -> Result<(), Error>;
@@ -379,7 +380,12 @@ impl WavWriter {
 		
 		let mut w = BufWriter::new(f);
 		
-		let fmt_chunk_size = size_of::<WAVEFORMATEX>() as u32 + wfx.cbSize as u32;
+		let fmt_chunk_size = if wfx.cbSize == 0 {
+			size_of::<WAVEFORMATEX>() as u32 - 2 // write 16 instead of 18
+		} else {
+			size_of::<WAVEFORMATEX>() as u32 + wfx.cbSize as u32
+		};
+		
 		let fmt_has_padd = fmt_chunk_size & 1 != 0;
 		
 		let f_size = 4 // WAVE
@@ -518,3 +524,111 @@ fn recording_inner(mut wav: WavWriter, ac: usize, cancel_event: usize) -> Result
 fn make_file_name(dir: &Path, ext: &str) -> PathBuf {
 	dir.join(format!("{}.{ext}", super::make_guid().expect("TODO: replace with datetime timestamp")))
 }
+
+tagged_error!(
+	ParseError,
+	ParseErrorKind { NotFound, UnsupportedFormat, Io, Os }
+);
+
+impl From<io::Error> for ParseError {
+	fn from(value: io::Error) -> Self {
+		Self::new_custom(ParseErrorKind::Io, value)
+	}
+}
+
+impl From<OsError> for ParseError {
+	fn from(value: OsError) -> Self {
+		Self::new_custom(ParseErrorKind::Os, value)
+	}
+}
+
+
+#[derive(Debug, Clone)]
+pub struct Sound {
+	pub(super) chunks: Arc<Chunks>,
+}
+
+pub fn parse(path: impl AsRef<Path>) -> Result<Sound, ParseError> {
+	let mut file = fs::File::open(&path).map_err(|err| match err.kind() {
+		io::ErrorKind::NotFound => ParseError::new_simple(ParseErrorKind::NotFound),
+		_ => err.into()
+	})?;
+	
+	let t_size = file.metadata()?.len();
+	
+	// https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-
+	// RIFF + fSize + fType + ("fmt " + chSize + <data+padd> + "data" + chSize + <data+padd>).
+	
+	let mut riff = [0u8; 12];
+	file.read_exact(&mut riff)?;
+	
+	let is_valid = 
+		str::from_utf8(&riff[..4]).is_ok_and(|r| r == "RIFF") &&
+		u32::from_le_bytes(riff[4..8].try_into().unwrap()) == (t_size - 8) as u32 &&
+		str::from_utf8(&riff[8..12]).is_ok_and(|t| t == "WAVE");
+	
+	if !is_valid {
+		return unsupported_format();
+	}
+	
+	let mut fmt = &mut riff[..8];
+	let fmt_chunk_size = loop {
+		file.read_exact(&mut fmt)?;
+		
+		let type_res = str::from_utf8(&fmt[..4]);
+		let size = u32::from_le_bytes(fmt[4..8].try_into().unwrap()) as usize;
+		
+		if !type_res.is_ok_and(|t| t == "fmt ") {
+			file.seek_relative((size + (size & 1)) as i64)?;
+			continue;
+		}
+		
+		if size > size_of::<WAVEFORMATEXTENSIBLE>() {
+			return unsupported_format();
+		}
+		
+		break size;
+	};
+	
+	let mut wave_buff = [0u8; size_of::<WAVEFORMATEXTENSIBLE>()];
+	file.read_exact(&mut wave_buff[..fmt_chunk_size])?;
+	let wave = unsafe { core::mem::transmute(wave_buff) };
+	
+	let mut data = fmt;
+	let data_chunk_size = loop {
+		file.read_exact(&mut data)?;	
+		
+		let type_res = str::from_utf8(&data[..4]);
+		let size = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
+		
+		if !type_res.is_ok_and(|t| t == "data") {
+			file.seek_relative((size + (size & 1)) as i64)?;
+			continue;
+		}
+		
+		break size;
+	};
+	
+	let mut data = unsafe { Box::<[u8]>::new_uninit_slice(data_chunk_size).assume_init() };
+	file.read_exact(&mut data)?;
+	
+	Ok(Sound { chunks: Arc::new(Chunks { fmt: wave, data }) })
+}
+
+fn unsupported_format<T>() -> Result<T, ParseError> {
+	Err(ParseError::new_simple(ParseErrorKind::UnsupportedFormat))
+}
+
+pub(super) struct Chunks {
+	pub(super) fmt: WAVEFORMATEXTENSIBLE,
+	pub(super) data: Box<[u8]>,
+}
+
+impl fmt::Debug for Chunks {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.debug_struct("Chunks")
+			// TODO
+			.finish()
+	}
+}
+

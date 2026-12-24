@@ -1,7 +1,10 @@
 use std::{env, sync::{OnceLock, atomic::{AtomicBool, AtomicU8, Ordering}}, process::Command};
-use rhk::misc::audio::{self, Device, DeviceType, VolumeNotfEvent};
-use rhk::{common::error::{Error, OsError, OK}, tray_icon::{TrayIcon, IconEvent}};
-use super::sound::{self, Sound};
+use super::sound;
+use rhk::{
+	misc::audio::{self, Device, DeviceType, VolumeNotfEvent, Sound},
+	common::error::{Error, OsError, OK},
+	tray_icon::{TrayIcon, IconEvent}
+};
 
 static MIC: OnceLock<Device> = OnceLock::new();
 static ICON: OnceLock<TrayIcon> = OnceLock::new();
@@ -41,8 +44,8 @@ pub fn init() {
 	MIC.set(mic).expect("MIC should not be set");
 	
 	let sounds = [
-		sound::parse(dir.join("Windows Hardware Insert.wav")).expect("failed to parse sound 1"),
-		sound::parse(dir.join("Windows Hardware Fail.wav")).expect("failed to parse sound 2"),
+		audio::parse(dir.join("Windows Hardware Insert.wav")).expect("failed to parse sound 1"),
+		audio::parse(dir.join("Windows Hardware Fail.wav")).expect("failed to parse sound 2"),
 	];
 	
 	SOUNDS.set(sounds).expect("sounds should not be set");
